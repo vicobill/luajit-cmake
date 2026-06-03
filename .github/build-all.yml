@@ -1,0 +1,183 @@
+name: Cross-Platform Build
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write   # 只有当你要让它自动建 Release 时才需要
+
+jobs:
+
+# ──────────────────────────────────────────────
+# 1) Windows (MSVC native)
+# ──────────────────────────────────────────────
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release
+        shell: pwsh
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luajit2-windows-x64
+          path: |
+            build/Release/luajit2.dll
+            build/Release/luajit2.lib
+            include/
+
+# ──────────────────────────────────────────────
+# 2) Linux x86_64 + ARM64 (zig cc 交叉编译)
+# ──────────────────────────────────────────────
+  linux:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            toolchain: toolchains/linux-x86_64.cmake
+          - arch: aarch64
+            toolchain: toolchains/linux-aarch64.cmake
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig
+        uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.13.0
+
+      - name: Configure
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=${{ matrix.toolchain }}
+
+      - name: Build
+        run: cmake --build build --parallel $(nproc)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luajit2-linux-${{ matrix.arch }}
+          path: |
+            build/libluajit2.a
+            build/libluajit2.so
+            include/
+
+# ──────────────────────────────────────────────
+# 3) Android (NDK toolchain)
+# ──────────────────────────────────────────────
+  android:
+    name: Android ${{ matrix.abi }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r26b
+
+      - name: Configure
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=${{ env.ANDROID_NDK }}/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=${{ matrix.abi }} \
+            -DANDROID_PLATFORM=android-24 \
+            -DBUILD_SHARED_LIBS=ON
+
+      - name: Build
+        run: cmake --build build --parallel $(nproc)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luajit2-android-${{ matrix.abi }}
+          path: |
+            build/libluajit2.so
+            include/
+
+# ──────────────────────────────────────────────
+# 4) Web / WASM (Emscripten)
+# ──────────────────────────────────────────────
+  web:
+    name: Web WASM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 3.1.50
+
+      - name: Configure
+        run: |
+          emcmake cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF
+
+      - name: Build
+        run: cmake --build build --parallel $(nproc)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luajit2-web-wasm
+          path: |
+            build/luajit2.js
+            build/luajit2.wasm
+            include/
+
+# ──────────────────────────────────────────────
+# 5) macOS (必须 macOS runner)
+# ──────────────────────────────────────────────
+  macos:
+    name: macOS (Universal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure & Build x86_64
+        run: |
+          cmake -B build-x64 -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          cmake --build build-x64 --parallel $(sysctl -n hw.ncpu)
+
+      - name: Configure & Build arm64
+        run: |
+          cmake -B build-arm64 -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          cmake --build build-arm64 --parallel $(sysctl -n hw.ncpu)
+
+      - name: Lipo → universal binary
+        run: |
+          mkdir -p build-universal
+          lipo -create \
+            build-x64/libluajit2.a \
+            build-arm64/libluajit2.a \
+            -output build-universal/libluajit2.universal.a
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luajit2-macos-universal
+          path: |
+            build-universal/libluajit2.universal.a
+            include/
